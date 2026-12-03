@@ -789,19 +789,39 @@ button:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid var(-
       grid.innerHTML = emptyNote('Không đọc được photos.json. Hãy kiểm tra dấu phẩy và ngoặc trong tệp này.');
     }
   }
-  function shrink(file){
+    /* ---- nén ảnh bằng <canvas> cho tới khi dưới 1,5 MB ---- */
+  const MAX_BYTES = 1.5 * 1024 * 1024;
+  const bytesOf = dataUrl => Math.ceil((dataUrl.length - dataUrl.indexOf(',') - 1) * 3 / 4);
+  const kb = n => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.round(n / 1024) + ' KB';
+
+  function loadImage(file){
     return new Promise((res, rej) => {
       const url = URL.createObjectURL(file), im = new Image();
-      im.onload = () => {
-        const s = Math.min(1, 1400 / Math.max(im.width, im.height));
-        const c = document.createElement('canvas'); c.width = Math.round(im.width*s); c.height = Math.round(im.height*s);
-        c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
-        URL.revokeObjectURL(url); res(c.toDataURL('image/jpeg', .82));
-      };
-      im.onerror = () => { URL.revokeObjectURL(url); rej(new Error('tệp không phải ảnh')); };
+      im.onload = () => { URL.revokeObjectURL(url); res(im); };
+      im.onerror = () => { URL.revokeObjectURL(url); rej(new Error('trình duyệt không đọc được tệp này (ảnh HEIC hãy đổi sang JPG trước)')); };
       im.src = url;
     });
   }
+  async function shrink(file){
+    const im = await loadImage(file);
+    let side = 1600, quality = 0.85, out = '';
+    for (let i = 0; i < 10; i++){
+      const s = Math.min(1, side / Math.max(im.naturalWidth, im.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.round(im.naturalWidth * s);
+      c.height = Math.round(im.naturalHeight * s);
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); // ảnh PNG nền trong suốt → nền trắng
+      ctx.drawImage(im, 0, 0, c.width, c.height);
+      out = c.toDataURL('image/jpeg', quality);
+      if (bytesOf(out) <= MAX_BYTES) return out;
+      if (quality > 0.6) quality -= 0.1;     // giảm chất lượng trước
+      else side = Math.round(side * 0.8);    // rồi mới giảm kích thước
+    }
+    throw new Error('không nén được ảnh xuống dưới 1,5 MB');
+  }
+
+  /* ---- chọn ảnh và gửi lên ---- */
   const fileInput = document.getElementById('photoFile');
   const passInput = document.getElementById('photoPass');
   const note = document.getElementById('storeNote');
@@ -815,16 +835,21 @@ button:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid var(-
     const files = [...fileInput.files];
     let done = 0;
     for (const file of files){
-      note.textContent = `Đang tải ảnh ${done + 1}/${files.length} lên…`;
+      const label = `ảnh ${done + 1}/${files.length}`;
       try{
+        note.textContent = `Đang nén ${label} (gốc ${kb(file.size)})…`;
         const image = await shrink(file);
+        note.textContent = `Đang tải ${label} lên (${kb(bytesOf(image))})…`;
         const r = await fetch('/api/upload', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ password: passInput.value, image, caption: cap })
         });
         const d = await r.json().catch(() => ({}));
-        if (!r.ok) throw new Error(d.error || ('lỗi ' + r.status));
+        if (!r.ok){
+          if (r.status === 413 && !d.error) throw new Error('ảnh vẫn quá lớn so với giới hạn của Vercel');
+          throw new Error(d.error || ('lỗi ' + r.status));
+        }
         grid.querySelector('.empty')?.remove();
         addCard(image, cap);
         done++;
