@@ -242,7 +242,7 @@ footer{text-align:center;margin-top:56px;font-family:"Dancing Script",cursive;fo
   display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:18px 0 34px;padding:16px 18px;
   background:var(--card);border:2px dashed color-mix(in srgb,var(--sage-deep) 55%, transparent);border-radius:18px;
 }
-.uploader input[type=text]{
+.uploader input[type=text],.uploader input[type=password]{
   flex:1;min-width:180px;font-family:inherit;font-size:1rem;color:var(--ink);
   background:var(--bg);border:2px solid var(--line);border-radius:12px;padding:9px 12px;
 }
@@ -412,9 +412,10 @@ button:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid var(-
 
   <div class="uploader">
     <input type="text" id="photoCaption" placeholder="Chú thích cho ảnh (không bắt buộc)" maxlength="80">
+    <input type="password" id="photoPass" placeholder="Mật khẩu tải ảnh" autocomplete="current-password">
     <input type="file" id="photoFile" accept="image/*" multiple hidden>
     <button type="button" class="pick" id="pickBtn">Thêm ảnh</button>
-    <small id="storeNote">Ảnh bạn thêm sẽ được lưu lại cho lần mở sau.</small>
+    <small id="storeNote">Ảnh sẽ được lưu vào GitHub của nhóm. Chỉ người có mật khẩu mới thêm được ảnh.</small>
   </div>
 
   <div class="photos" id="photoGrid">
@@ -766,64 +767,76 @@ button:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid var(-
   addEventListener('keydown', e => { if (e.key === 'Escape' && lb.classList.contains('show')) closeLb(); });
 
   /* adding photos (saved with window.storage when available) */
-  const store = window.storage;
-  if (!store) document.getElementById('storeNote').textContent = 'Lưu ý: ảnh thêm vào sẽ mất khi tải lại trang.';
-  function addCard(id, src, cap){
-    const f = document.createElement('figure'); f.className = 'polaroid'; f.dataset.id = id;
-    const b = document.createElement('button'); b.className = 'open'; b.type = 'button'; b.dataset.cap = cap;
+    /* ---------- ảnh nhóm: đọc từ photos.json, tải lên qua /api/upload ---------- */
+  function addCard(src, cap){
+    const f = document.createElement('figure'); f.className = 'polaroid';
+    const b = document.createElement('button'); b.className = 'open'; b.type = 'button'; b.dataset.cap = cap || '';
     const img = document.createElement('img'); img.src = src; img.alt = cap || 'Ảnh nhóm'; img.loading = 'lazy';
     b.append(img);
     const fc = document.createElement('figcaption'); fc.textContent = cap || 'Kỷ niệm của nhóm';
-    const del = document.createElement('button'); del.className = 'del'; del.type = 'button'; del.textContent = '✕';
-    del.setAttribute('aria-label', 'Xóa ảnh này');
-    del.onclick = async () => {
-      if (!confirm('Xóa ảnh này khỏi trang?')) return;
-      f.remove();
-      if (store){ try { await store.delete('photo:' + id, false); } catch(e){} }
-    };
-    f.append(b, fc, del); grid.append(f);
+    f.append(b, fc); grid.append(f);
+  }
+  const emptyNote = text => `<p class="empty" style="grid-column:1/-1">${text}</p>`;
+  async function loadPhotos(){
+    try{
+      const r = await fetch('photos.json?v=' + Date.now());
+      if (!r.ok) throw new Error(r.status);
+      const list = await r.json();
+      grid.innerHTML = '';
+      list.forEach(p => addCard(p.file, p.caption));
+      if (!list.length) grid.innerHTML = emptyNote('Chưa có ảnh nào. Hãy thêm ảnh đầu tiên của nhóm nhé!');
+    }catch(e){
+      grid.innerHTML = emptyNote('Không đọc được photos.json. Hãy kiểm tra dấu phẩy và ngoặc trong tệp này.');
+    }
   }
   function shrink(file){
     return new Promise((res, rej) => {
       const url = URL.createObjectURL(file), im = new Image();
       im.onload = () => {
-        const max = 1000, s = Math.min(1, max / Math.max(im.width, im.height));
+        const s = Math.min(1, 1400 / Math.max(im.width, im.height));
         const c = document.createElement('canvas'); c.width = Math.round(im.width*s); c.height = Math.round(im.height*s);
         c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
-        URL.revokeObjectURL(url); res(c.toDataURL('image/jpeg', .8));
+        URL.revokeObjectURL(url); res(c.toDataURL('image/jpeg', .82));
       };
-      im.onerror = () => { URL.revokeObjectURL(url); rej(new Error('bad image')); };
+      im.onerror = () => { URL.revokeObjectURL(url); rej(new Error('tệp không phải ảnh')); };
       im.src = url;
     });
   }
   const fileInput = document.getElementById('photoFile');
-  document.getElementById('pickBtn').onclick = () => fileInput.click();
+  const passInput = document.getElementById('photoPass');
+  const note = document.getElementById('storeNote');
+  document.getElementById('pickBtn').onclick = () => {
+    if (!passInput.value){ note.textContent = 'Nhập mật khẩu trước khi chọn ảnh.'; passInput.focus(); return; }
+    fileInput.click();
+  };
   fileInput.onchange = async () => {
     const capInput = document.getElementById('photoCaption');
     const cap = capInput.value.trim();
-    for (const file of fileInput.files){
+    const files = [...fileInput.files];
+    let done = 0;
+    for (const file of files){
+      note.textContent = `Đang tải ảnh ${done + 1}/${files.length} lên…`;
       try{
-        const src = await shrink(file);
-        const id = Date.now().toString(36) + Math.random().toString(36).slice(2,6);
-        addCard(id, src, cap);
-        if (store){ try { await store.set('photo:' + id, JSON.stringify({src, cap}), false); } catch(e){ console.error('Không lưu được ảnh', e); } }
-      }catch(e){ alert('Không đọc được tệp "' + file.name + '". Hãy chọn một tệp ảnh (JPG, PNG…).'); }
+        const image = await shrink(file);
+        const r = await fetch('/api/upload', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: passInput.value, image, caption: cap })
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || ('lỗi ' + r.status));
+        grid.querySelector('.empty')?.remove();
+        addCard(image, cap);
+        done++;
+      }catch(e){
+        note.textContent = `Không tải được "${file.name}": ${e.message}`;
+        fileInput.value = ''; return;
+      }
     }
+    note.textContent = `Đã lưu ${done} ảnh vào GitHub. Khoảng 1 phút sau, khi Vercel cập nhật xong, mọi người tải lại trang sẽ thấy ảnh.`;
     fileInput.value = ''; capInput.value = '';
   };
-  (async () => {
-    if (!store) return;
-    try{
-      const r = await store.list('photo:', false);
-      for (const key of (r && r.keys) || []){
-        try{
-          const g = await store.get(key, false);
-          const d = JSON.parse(g.value);
-          addCard(key.slice(6), d.src, d.cap);
-        }catch(e){}
-      }
-    }catch(e){}
-  })();
+  loadPhotos();
 
   route();
   render();
